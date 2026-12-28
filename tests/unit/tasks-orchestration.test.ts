@@ -435,4 +435,130 @@ describe("Phase 2.4 agent discovery & task orchestration", () => {
       ).status
     ).toBe(401);
   });
+
+  it("flags unsupported claims from Auditor, records task.audit_flagged, and withholds verified status", async () => {
+    const created = await createTask(
+      {
+        actorUserId: OWNER_ID,
+        requestId: "req-bw",
+        body: {
+          title: "Bad Work Audit Task",
+          description: "1. Login is slow on mobile. 2. Billing invoices are confusing.",
+          required_capabilities: ["feedback.analyze"],
+        },
+      },
+      state.repo
+    );
+    if (!created.ok) throw new Error("expected task");
+
+    const llm = makeMockLlm((role) => {
+      if (role === "scout") {
+        return {
+          ok: true,
+          content: JSON.stringify({
+            themes: [{ name: "Database outage", summary: "Fabricated claim", evidence: ["95% database outage"] }],
+          }),
+        };
+      }
+      if (role === "analyst") {
+        return {
+          ok: true,
+          content: JSON.stringify({
+            rankings: [{ theme: "Database outage", count: 95, percentage: 95, priority: "critical", rationale: "Fabricated" }],
+            total_items_analyzed: 100,
+          }),
+        };
+      }
+      return {
+        ok: true,
+        content: JSON.stringify({
+          passed: false,
+          unsupported_claims: ["95% of customers reported database outages."],
+          calculation_issues: ["Only 2 items exist in the original source feedback."],
+          summary: "Rejected unsupported outage claim and fabricated denominator.",
+        }),
+      };
+    });
+
+    const run = await runTaskOrchestration(
+      { actorUserId: OWNER_ID, taskId: created.data.id, requestId: "req-bw-run", nowMs: FIXED_NOW_MS },
+      state.repo,
+      llm
+    );
+
+    expect(run.ok).toBe(true);
+    if (run.ok) {
+      expect(run.data.status).toBe("submitted");
+      expect(run.data.result.auditor.passed).toBe(false);
+      expect(run.data.result.auditor.unsupported_claims).toContain("95% of customers reported database outages.");
+    }
+    expect(state.audits.some((a) => a.action === "task.audit_flagged" && a.outcome === "denied")).toBe(true);
+    expect(state.audits.some((a) => a.action === "reputation.withheld")).toBe(true);
+  });
+
+  it("prevents concurrent finalization from overwriting a cancelled task", async () => {
+    const created = await createTask(
+      {
+        actorUserId: OWNER_ID,
+        requestId: "req-race",
+        body: {
+          title: "Race Cancel Task",
+          description: "Test conditional finalization when cancelled concurrently.",
+          required_capabilities: ["feedback.analyze"],
+        },
+      },
+      state.repo
+    );
+    if (!created.ok) throw new Error("expected task");
+
+    const origUpdate = state.repo.updateTaskStatus;
+    state.repo.updateTaskStatus = async (taskId, status, result) => {
+      const t = state.tasks.get(taskId);
+      if (t?.status === "cancelled" && status !== "cancelled") return false;
+      return origUpdate(taskId, status, result);
+    };
+
+    const llm = makeMockLlm((role) => {
+      if (role === "scout") {
+        return {
+          ok: true,
+          content: JSON.stringify({
+            themes: [{ name: "Speed", summary: "Slow", evidence: ["conditional finalization"] }],
+          }),
+        };
+      }
+      if (role === "analyst") {
+        return {
+          ok: true,
+          content: JSON.stringify({
+            rankings: [{ theme: "Speed", count: 1, percentage: 100, priority: "medium", rationale: "Test" }],
+            total_items_analyzed: 1,
+          }),
+        };
+      }
+      // Simulate cancellation winning the race during finalization
+      state.tasks.get(created.data.id)!.status = "cancelled";
+      return {
+        ok: true,
+        content: JSON.stringify({
+          passed: true,
+          unsupported_claims: [],
+          calculation_issues: [],
+          summary: "OK",
+        }),
+      };
+    });
+
+    const run = await runTaskOrchestration(
+      { actorUserId: OWNER_ID, taskId: created.data.id, requestId: "req-race-run", nowMs: FIXED_NOW_MS },
+      state.repo,
+      llm
+    );
+
+    expect(run.ok).toBe(false);
+    if (!run.ok) expect(run.code).toBe("TASK_CANCELLED");
+    expect(state.tasks.get(created.data.id)!.status).toBe("cancelled");
+    expect(state.assignments.every((a) => a.status === "active")).toBe(true);
+    expect(state.audits.some((a) => a.action === "task.cancelled_during_run")).toBe(true);
+  });
 });

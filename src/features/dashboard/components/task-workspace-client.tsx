@@ -44,6 +44,14 @@ const SAMPLE_FEEDBACK = `Analyze the following customer feedback and identify th
 9. Billing information is difficult to find.
 10. The application is easy to navigate.`;
 
+const BAD_WORK_FEEDBACK = `Audit this feedback and verify every claim strictly against the listed quotes only. Do NOT accept unsupported claims.
+
+1. Login is slow on mobile.
+2. Billing invoices are confusing.
+3. Dashboard navigation is clear and easy to use.
+
+Untrusted prior claim to check: "95% of customers experienced complete database outages and demanded refunds for permanent data loss."`;
+
 function taskStatusVariant(status: string) {
   if (status === "verified") return "success" as const;
   if (status === "in_progress" || status === "assigned" || status === "open")
@@ -280,18 +288,32 @@ export function TaskWorkspaceClient({
               <CardHeader className="pb-3">
                 <div className="flex items-center justify-between gap-2">
                   <CardTitle className="text-sm">New Orchestration Task</CardTitle>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTitle("Customer Feedback Analysis");
-                      setDescription(SAMPLE_FEEDBACK);
-                      setCapabilities("feedback.analyze");
-                    }}
-                    className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-elevated px-2 py-1 text-[11px] text-primary hover:text-primary-hover"
-                  >
-                    <Sparkles className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" />
-                    Load sample
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTitle("Customer Feedback Analysis");
+                        setDescription(SAMPLE_FEEDBACK);
+                        setCapabilities("feedback.analyze");
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-border bg-surface-elevated px-2 py-1 text-[11px] text-primary hover:text-primary-hover"
+                    >
+                      <Sparkles className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" />
+                      Sample
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTitle("Bad-Work Claim Audit Test");
+                        setDescription(BAD_WORK_FEEDBACK);
+                        setCapabilities("feedback.analyze");
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-warning/35 bg-warning-muted px-2 py-1 text-[11px] text-warning hover:opacity-90"
+                    >
+                      <AlertTriangle className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" />
+                      Bad-work
+                    </button>
+                  </div>
                 </div>
               </CardHeader>
               <CardContent className="pt-2">
@@ -535,8 +557,32 @@ export function TaskWorkspaceClient({
                       </Badge>
                     </div>
                   </CardHeader>
-                  <CardContent className="space-y-2 pt-3 text-xs text-muted-foreground">
+                  <CardContent className="space-y-3 pt-3 text-xs text-muted-foreground">
                     <p>{auditorResult.summary}</p>
+                    {auditorResult.unsupported_claims && auditorResult.unsupported_claims.length > 0 && (
+                      <div className="rounded-lg border border-danger/30 bg-danger-muted/60 p-3">
+                        <p className="font-mono text-[11px] font-medium text-danger">
+                          Rejected unsupported claims ({auditorResult.unsupported_claims.length})
+                        </p>
+                        <ul className="mt-1.5 list-disc space-y-1 pl-4 text-foreground">
+                          {auditorResult.unsupported_claims.map((claim, idx) => (
+                            <li key={idx}>{claim}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {auditorResult.calculation_issues && auditorResult.calculation_issues.length > 0 && (
+                      <div className="rounded-lg border border-warning/30 bg-warning-muted/60 p-3">
+                        <p className="font-mono text-[11px] font-medium text-warning">
+                          Calculation issues flagged ({auditorResult.calculation_issues.length})
+                        </p>
+                        <ul className="mt-1.5 list-disc space-y-1 pl-4 text-foreground">
+                          {auditorResult.calculation_issues.map((issue, idx) => (
+                            <li key={idx}>{issue}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                     <p className="font-mono text-[11px] text-subtle-foreground">
                       LLM auditor checks do not automatically award reputation; an independent approved task receipt is required.
                     </p>

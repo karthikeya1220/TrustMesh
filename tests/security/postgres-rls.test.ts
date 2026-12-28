@@ -147,6 +147,9 @@ describe("PostgreSQL 16 live RLS, trigger & concurrency security suite", () => {
       "P2.5: unapproved pending receipt rejected for positive reputation",
       "P2.5: verified receipt awards Bayesian score (58.33) and updates agents.trust_score",
       "P2.5: duplicate reputation award blocked by idempotent unique index",
+      "COMP-02: unrelated non-owner rejected with REVIEWER_NOT_TASK_OWNER",
+      "COMP-03: rejected receipt applies Bayesian penalty (41.67)",
+      "COMP-04: declined assignment rejected with AGENT_NOT_ASSIGNED_TO_TASK",
     ];
 
     for (const fragment of requiredAssertionFragments) {

@@ -204,7 +204,12 @@ export async function cancelTask(
 
   const updated = await repo.updateTaskStatus(task.id, "cancelled");
   if (!updated) {
-    return { ok: false, status: 500, code: "CANCEL_FAILED", message: "Unable to cancel task" };
+    return {
+      ok: false,
+      status: 409,
+      code: "TASK_TERMINAL",
+      message: "Task is already in a terminal state or could not be cancelled",
+    };
   }
 
   await safeAudit(repo, {
@@ -395,12 +400,15 @@ export async function runTaskOrchestration(
   };
 
   const handleFailure = async (stage: OrchestrationRole, detail: string) => {
-    await repo.updateTaskStatus(task.id, "disputed", {
+    const marked = await repo.updateTaskStatus(task.id, "disputed", {
       failed_stage: stage,
       error_code: detail,
       evidence_signed: false,
       failed_at: new Date(params.nowMs ?? Date.now()).toISOString(),
     });
+    if (!marked) {
+      return handleCancel(`${stage}_failure`);
+    }
     await safeAudit(repo, {
       actor_profile_id: params.actorUserId,
       actor_agent_id: assignedIds[stage],
@@ -423,7 +431,10 @@ export async function runTaskOrchestration(
   if (await isTaskCancelled(repo, task.id)) {
     return handleCancel("scout");
   }
-  await repo.updateTaskStatus(task.id, "in_progress");
+  const started = await repo.updateTaskStatus(task.id, "in_progress");
+  if (!started) {
+    return handleCancel("scout");
+  }
 
   const scoutRes = await invokeStructuredRole<ScoutOutput>(
     completeFn,
@@ -509,8 +520,28 @@ export async function runTaskOrchestration(
     completed_at: new Date(params.nowMs ?? Date.now()).toISOString(),
   };
 
-  await repo.updateTaskStatus(task.id, finalStatus, finalResult);
+  const finalized = await repo.updateTaskStatus(task.id, finalStatus, finalResult);
+  if (!finalized) {
+    return handleCancel("finalize");
+  }
   await repo.completeAssignments(task.id);
+
+  if (!auditorRes.data.passed) {
+    await safeAudit(repo, {
+      actor_profile_id: params.actorUserId,
+      actor_agent_id: assignedIds.auditor,
+      action: "task.audit_flagged",
+      resource_type: "tasks",
+      resource_id: task.id,
+      outcome: "denied",
+      request_id: params.requestId,
+      metadata: {
+        unsupported_claims_count: auditorRes.data.unsupported_claims.length,
+        calculation_issues_count: auditorRes.data.calculation_issues.length,
+        evidence_signed: false,
+      },
+    });
+  }
 
   await safeAudit(repo, {
     actor_profile_id: params.actorUserId,
@@ -717,18 +748,36 @@ export function createSupabaseTaskRepository(
       };
       if (result !== undefined) payload.result = result;
 
-      const { error } = await (admin as unknown as {
-        from: (t: "tasks") => {
-          update: (row: Record<string, unknown>) => {
-            eq: (col: string, val: string) => Promise<{ error: unknown }>;
-          };
+      // Atomic transition guards prevent concurrent orchestration runs from
+      // overwriting a cancelled task or re-cancelling a verified task.
+      type TaskUpdateBuilder = {
+        eq: (col: string, val: string) => TaskUpdateBuilder;
+        is: (col: string, val: null) => TaskUpdateBuilder;
+        neq: (col: string, val: string) => TaskUpdateBuilder;
+        not: (col: string, op: string, val: string) => TaskUpdateBuilder;
+        select: (cols: string) => {
+          maybeSingle: () => Promise<{ data: { id: string } | null; error: unknown }>;
         };
-      })
+      };
+
+      let query = (
+        admin as unknown as {
+          from: (t: "tasks") => { update: (row: Record<string, unknown>) => TaskUpdateBuilder };
+        }
+      )
         .from("tasks")
         .update(payload)
-        .eq("id", taskId);
+        .eq("id", taskId)
+        .is("archived_at", null);
 
-      return !error;
+      if (status === "cancelled") {
+        query = query.not("status", "in", "(verified,cancelled)");
+      } else {
+        query = query.neq("status", "cancelled");
+      }
+
+      const { data, error } = await query.select("id").maybeSingle();
+      return !error && data !== null;
     },
 
     async completeAssignments(taskId) {

@@ -14,6 +14,7 @@ import {
 } from "@/features/messages/service";
 import { runSecurityLabAttack } from "@/features/security/lab";
 import { createSupabaseTaskRepository } from "@/features/tasks/orchestrator";
+import { createSupabaseTrustRepository } from "@/features/trust/reputation";
 import { readBoundedJsonBody } from "@/lib/http/safe-json";
 import { getVerifiedPrincipal } from "@/lib/supabase/auth";
 import { uuidSchema } from "@/lib/validation/common";
@@ -44,6 +45,21 @@ const labRequestSchema = z.discriminatedUnion("attack", [
     .object({
       attack: z.literal("unauthorized_task_access"),
       target_task_id: uuidSchema,
+    })
+    .strict(),
+  z
+    .object({
+      attack: z.literal("fake_review"),
+      agent_id: uuidSchema,
+      receipt_id: uuidSchema,
+      reason: z.string().trim().min(3).max(300).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      attack: z.literal("bad_work"),
+      source_feedback: z.string().trim().min(10).max(2000).optional(),
+      fabricated_claim: z.string().trim().min(10).max(1000).optional(),
     })
     .strict(),
 ]);
@@ -157,6 +173,34 @@ export async function POST(request: NextRequest) {
       },
       { status: 200 }
     );
+  }
+
+  if (input.attack === "fake_review") {
+    const result = await runSecurityLabAttack(
+      {
+        attack: "fake_review",
+        actorUserId: principal.userId,
+        agentId: input.agent_id,
+        receiptId: input.receipt_id,
+        reason: input.reason,
+        requestId,
+      },
+      { trustRepo: createSupabaseTrustRepository() }
+    );
+    return NextResponse.json(result, { status: 200 });
+  }
+
+  if (input.attack === "bad_work") {
+    const result = await runSecurityLabAttack(
+      {
+        attack: "bad_work",
+        sourceFeedback: input.source_feedback,
+        fabricatedClaim: input.fabricated_claim,
+        requestId,
+      },
+      {}
+    );
+    return NextResponse.json(result, { status: 200 });
   }
 
   const result = await runSecurityLabAttack(

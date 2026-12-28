@@ -1749,4 +1749,89 @@ begin
 exception when unique_violation then
   perform pg_temp.assert_true(sqlerrm like '%reputation_events_idempotent_source_idx%', 'P2.5: duplicate reputation award blocked by idempotent unique index');
 end $$;
+do $$
+begin
+  perform public.award_verified_reputation(
+    '22222222-2222-2222-2222-222222222222',
+    'a1111111-1111-1111-1111-111111111401',
+    'd7777777-7777-7777-7777-777777771401',
+    'failure',
+    'Cross-outcome duplicate attempt',
+    'req-comp-cross'
+  );
+  raise exception 'FAIL: cross-outcome duplicate accepted';
+exception when raise_exception then
+  perform pg_temp.assert_true(sqlerrm like '%RECEIPT_NOT_FAILED%', 'COMP-01: cross-outcome failure rejected on approved receipt');
+end $$;
+commit;
+
+-- COMP-02: Unrelated third-party non-owner cannot award or penalize reputation
+insert into auth.users (id, email) values ('33333333-3333-3333-3333-333333333333', 'carol@trustmesh.test')
+  on conflict (id) do nothing;
+begin;
+set local role service_role;
+select set_config('request.jwt.claims', '{"role":"service_role"}', true);
+do $$
+begin
+  perform public.award_verified_reputation(
+    '33333333-3333-3333-3333-333333333333',
+    'a1111111-1111-1111-1111-111111111401',
+    'd7777777-7777-7777-7777-777777771401',
+    'success',
+    'Unrelated reviewer attempt',
+    'req-comp-unrelated'
+  );
+  raise exception 'FAIL: unrelated user awarded reputation';
+exception when insufficient_privilege then
+  perform pg_temp.assert_true(sqlerrm like '%REVIEWER_NOT_TASK_OWNER%', 'COMP-02: unrelated non-owner rejected with REVIEWER_NOT_TASK_OWNER');
+end $$;
+commit;
+
+-- COMP-03: Rejected receipt penalizes trust score accurately and cannot be double-penalized
+insert into public.task_assignments (id, task_id, agent_id, assigned_by, status)
+  values ('b7777777-7777-7777-7777-777777771402', 'c1111111-1111-1111-1111-111111111401', 'a1111111-1111-1111-1111-111111111303', '22222222-2222-2222-2222-222222222222', 'active');
+insert into public.task_receipts (id, task_id, assignment_id, submitted_by_agent_id, artifact_hash, status)
+  values ('d7777777-7777-7777-7777-777777771402', 'c1111111-1111-1111-1111-111111111401', 'b7777777-7777-7777-7777-777777771402', 'a1111111-1111-1111-1111-111111111303', repeat('bb', 32), 'rejected');
+
+begin;
+set local role service_role;
+select set_config('request.jwt.claims', '{"role":"service_role"}', true);
+select pg_temp.assert_true(
+  exists (
+    select 1 from public.award_verified_reputation(
+      '22222222-2222-2222-2222-222222222222',
+      'a1111111-1111-1111-1111-111111111303',
+      'd7777777-7777-7777-7777-777777771402',
+      'failure',
+      'Unsupported claims rejected by independent reviewer',
+      'req-comp-penalty'
+    ) r where r.new_trust_score = 41.67 and r.verified_failures = 1
+  ),
+  'COMP-03: rejected receipt applies Bayesian penalty (41.67)'
+);
+commit;
+
+-- COMP-04: Agent whose assignment was declined cannot be scored
+insert into public.task_assignments (id, task_id, agent_id, assigned_by, status)
+  values ('b7777777-7777-7777-7777-777777771403', 'c1111111-1111-1111-1111-111111111401', 'a1111111-1111-1111-1111-111111111302', '22222222-2222-2222-2222-222222222222', 'declined');
+insert into public.task_receipts (id, task_id, assignment_id, submitted_by_agent_id, artifact_hash, status)
+  values ('d7777777-7777-7777-7777-777777771403', 'c1111111-1111-1111-1111-111111111401', 'b7777777-7777-7777-7777-777777771403', 'a1111111-1111-1111-1111-111111111302', repeat('cc', 32), 'rejected');
+
+begin;
+set local role service_role;
+select set_config('request.jwt.claims', '{"role":"service_role"}', true);
+do $$
+begin
+  perform public.award_verified_reputation(
+    '22222222-2222-2222-2222-222222222222',
+    'a1111111-1111-1111-1111-111111111302',
+    'd7777777-7777-7777-7777-777777771403',
+    'failure',
+    'Declined assignment penalty attempt',
+    'req-comp-declined'
+  );
+  raise exception 'FAIL: declined assignment scored';
+exception when raise_exception then
+  perform pg_temp.assert_true(sqlerrm like '%AGENT_NOT_ASSIGNED_TO_TASK%', 'COMP-04: declined assignment rejected with AGENT_NOT_ASSIGNED_TO_TASK');
+end $$;
 commit;

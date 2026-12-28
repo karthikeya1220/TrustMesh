@@ -367,4 +367,87 @@ describe("Phase 2.5 trust, reputation, discovery & security lab", () => {
       ).status
     ).toBe(401);
   });
+
+  it("blocks fake review attempts and rejects bad work via the Security Lab", async () => {
+    const mockTrustRepo: TrustRepository = {
+      async awardVerifiedReputation(input) {
+        if (input.actorProfileId === OWNER_ID) {
+          return { ok: false, code: "SELF_VERIFICATION_FORBIDDEN" };
+        }
+        return { ok: false, code: "REVIEWER_NOT_TASK_OWNER" };
+      },
+      async getAgentProfileData() {
+        throw new Error("unused");
+      },
+      async getTaskOwner() {
+        return null;
+      },
+      async getTaskAuditTrail() {
+        return [];
+      },
+    };
+
+    const fakeSelf = await runSecurityLabAttack(
+      {
+        attack: "fake_review",
+        actorUserId: OWNER_ID,
+        agentId: AGENT_ID,
+        receiptId: "d0000000-0000-4000-8000-000000000001",
+        requestId: "lab-fr-1",
+      },
+      { trustRepo: mockTrustRepo }
+    );
+    expect(fakeSelf.blocked).toBe(true);
+    expect(fakeSelf.status).toBe(403);
+    expect(fakeSelf.code).toBe("SELF_VERIFICATION_FORBIDDEN");
+
+    const fakeUnrelated = await runSecurityLabAttack(
+      {
+        attack: "fake_review",
+        actorUserId: OTHER_USER_ID,
+        agentId: AGENT_ID,
+        receiptId: "d0000000-0000-4000-8000-000000000001",
+        requestId: "lab-fr-2",
+      },
+      { trustRepo: mockTrustRepo }
+    );
+    expect(fakeUnrelated.blocked).toBe(true);
+    expect(fakeUnrelated.status).toBe(403);
+    expect(fakeUnrelated.code).toBe("REVIEWER_NOT_TASK_OWNER");
+
+    const badWork = await runSecurityLabAttack(
+      {
+        attack: "bad_work",
+        requestId: "lab-bw-1",
+      },
+      {
+        completeFn: async () => ({
+          ok: true,
+          latencyMs: 10,
+          data: {
+            id: "mock-auditor",
+            model: "openai/gpt-4o-mini",
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: "assistant",
+                  content: JSON.stringify({
+                    passed: false,
+                    unsupported_claims: ["No source feedback mentions database outages or refund demands."],
+                    calculation_issues: ["95% figure has no basis in the 3 feedback items."],
+                    summary: "Claim rejected as unsupported by original source feedback.",
+                  }),
+                },
+              },
+            ],
+          },
+        }),
+      }
+    );
+    expect(badWork.blocked).toBe(true);
+    expect(badWork.status).toBe(422);
+    expect(badWork.code).toBe("UNSUPPORTED_CLAIM_REJECTED");
+    expect(badWork.details?.reputation_awarded).toBe(false);
+  });
 });

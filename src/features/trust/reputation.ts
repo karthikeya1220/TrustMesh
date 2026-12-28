@@ -310,6 +310,9 @@ export function createSupabaseTrustRepository(
         }
         for (const known of [
           "SELF_VERIFICATION_FORBIDDEN",
+          "REVIEWER_NOT_TASK_OWNER",
+          "AGENT_NOT_ASSIGNED_TO_TASK",
+          "RECEIPT_ALREADY_SCORED",
           "RECEIPT_NOT_APPROVED",
           "RECEIPT_NOT_FAILED",
           "RECEIPT_AGENT_MISMATCH",

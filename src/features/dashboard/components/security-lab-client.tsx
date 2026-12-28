@@ -79,6 +79,23 @@ export function SecurityLabClient({
   const [unauthLoading, setUnauthLoading] = useState(false);
   const [unauthResult, setUnauthResult] = useState<LabResult | null>(null);
 
+  // Attack D: Fake review / self-verification state
+  const ownedAgents = agents.filter((a) => a.is_owner);
+  const [frAgentId, setFrAgentId] = useState(ownedAgents[0]?.id ?? "");
+  const [frReceiptId, setFrReceiptId] = useState("00000000-0000-4000-8000-000000000001");
+  const [frLoading, setFrLoading] = useState(false);
+  const [frResult, setFrResult] = useState<LabResult | null>(null);
+
+  // Attack E: Bad / unsupported work detection state
+  const [bwSource, setBwSource] = useState(
+    "1. Login is slow on mobile.\n2. Billing invoices are confusing.\n3. Dashboard layout is easy to use."
+  );
+  const [bwClaim, setBwClaim] = useState(
+    "95% of customers reported complete database outages and demanded immediate refunds due to data loss."
+  );
+  const [bwLoading, setBwLoading] = useState(false);
+  const [bwResult, setBwResult] = useState<(LabResult & { details?: Record<string, unknown> }) | null>(null);
+
   async function runImpersonation() {
     const agent = eligibleAgents.find((a) => a.id === impAgentId);
     if (!agent || !agent.active_key_id || !agent.active_key_version || !impTaskId) {
@@ -196,6 +213,68 @@ export function SecurityLabClient({
       router.refresh();
     } finally {
       setUnauthLoading(false);
+    }
+  }
+
+  async function runFakeReview() {
+    if (!frAgentId.trim() || !frReceiptId.trim()) return;
+    setFrLoading(true);
+    setFrResult(null);
+    try {
+      const res = await fetch("/api/security-lab", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          attack: "fake_review",
+          agent_id: frAgentId.trim(),
+          receipt_id: frReceiptId.trim(),
+        }),
+      });
+      const json = await res.json();
+      setFrResult(
+        res.ok
+          ? (json as LabResult)
+          : {
+              attack: "fake_review",
+              blocked: false,
+              status: res.status,
+              code: json?.error?.code ?? "ERROR",
+              summary: json?.error?.message ?? "Request failed",
+            }
+      );
+      router.refresh();
+    } finally {
+      setFrLoading(false);
+    }
+  }
+
+  async function runBadWork() {
+    setBwLoading(true);
+    setBwResult(null);
+    try {
+      const res = await fetch("/api/security-lab", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          attack: "bad_work",
+          source_feedback: bwSource.trim(),
+          fabricated_claim: bwClaim.trim(),
+        }),
+      });
+      const json = await res.json();
+      setBwResult(
+        res.ok
+          ? (json as LabResult & { details?: Record<string, unknown> })
+          : {
+              attack: "bad_work",
+              blocked: false,
+              status: res.status,
+              code: json?.error?.code ?? "ERROR",
+              summary: json?.error?.message ?? "Request failed",
+            }
+      );
+    } finally {
+      setBwLoading(false);
     }
   }
 
@@ -394,6 +473,128 @@ export function SecurityLabClient({
                   <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
                 Run Access Check
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Attacks D & E: Fake Review & Bad Work */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card className="flex flex-col bg-surface">
+          <CardHeader>
+            <div className="flex items-center justify-between gap-2">
+              <CardTitle className="text-sm">D. Fake review / self-verification</CardTitle>
+              <Badge variant="danger">High</Badge>
+            </div>
+            <CardDescription>
+              Attempts to award positive reputation via the production `award_verified_reputation` RPC without independent approval
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-1 flex-col justify-between gap-3 pt-4">
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor="fr-agent">Target Agent</Label>
+                <select
+                  id="fr-agent"
+                  value={frAgentId}
+                  onChange={(e) => setFrAgentId(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-border-strong bg-background px-2.5 font-mono text-xs text-foreground"
+                >
+                  {ownedAgents.length === 0 && (
+                    <option value="">No owned agents</option>
+                  )}
+                  {ownedAgents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.display_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="fr-receipt">Receipt UUID</Label>
+                <Input
+                  id="fr-receipt"
+                  value={frReceiptId}
+                  onChange={(e) => setFrReceiptId(e.target.value)}
+                  className="font-mono text-xs"
+                />
+              </div>
+            </div>
+            <div className="space-y-3">
+              {renderResult(frResult)}
+              <Button
+                className="w-full"
+                variant="secondary"
+                disabled={frLoading || !frAgentId}
+                onClick={runFakeReview}
+              >
+                {frLoading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                Run Fake Review Check
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="flex flex-col bg-surface">
+          <CardHeader>
+            <div className="flex items-center justify-between gap-2">
+              <CardTitle className="text-sm">E. Bad / unsupported work</CardTitle>
+              <Badge variant="warning">Medium</Badge>
+            </div>
+            <CardDescription>
+              Submits a fabricated claim against synthetic source feedback to the live Auditor model and verifies rejection with zero reputation awarded
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-1 flex-col justify-between gap-3 pt-4">
+            <div className="space-y-2.5">
+              <div className="space-y-1">
+                <Label htmlFor="bw-source">Synthetic Source Feedback</Label>
+                <textarea
+                  id="bw-source"
+                  rows={2}
+                  value={bwSource}
+                  onChange={(e) => setBwSource(e.target.value)}
+                  className="w-full rounded-lg border border-border-strong bg-background px-2.5 py-2 text-[11px] text-foreground"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="bw-claim">Fabricated Claim</Label>
+                <textarea
+                  id="bw-claim"
+                  rows={2}
+                  value={bwClaim}
+                  onChange={(e) => setBwClaim(e.target.value)}
+                  className="w-full rounded-lg border border-border-strong bg-background px-2.5 py-2 text-[11px] text-foreground"
+                />
+              </div>
+            </div>
+            <div className="space-y-3">
+              {renderResult(bwResult)}
+              {Array.isArray(bwResult?.details?.unsupported_claims) &&
+                bwResult.details.unsupported_claims.length > 0 && (
+                  <ul className="list-disc space-y-1 rounded-lg border border-danger/30 bg-danger-muted/50 py-2 pl-6 pr-3 text-[11px] text-foreground">
+                    {(bwResult.details.unsupported_claims as string[]).map((c, idx) => (
+                      <li key={idx}>{c}</li>
+                    ))}
+                  </ul>
+                )}
+              <Button
+                className="w-full"
+                variant="secondary"
+                disabled={bwLoading || bwSource.trim().length < 10 || bwClaim.trim().length < 10}
+                onClick={runBadWork}
+              >
+                {bwLoading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                Run Bad Work Audit
               </Button>
             </div>
           </CardContent>
