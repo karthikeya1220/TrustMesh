@@ -25,3 +25,5 @@ test-results/
 .supabase/
 supabase/.temp/
 .vercel/
+.vercel
+.env*
